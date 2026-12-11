@@ -18,6 +18,7 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
     private var popup: PopupWindow? = nil
     private var clickMonitor: Any? = nil
     private let summary: CombinedSummaryWidget = CombinedSummaryWidget()
+    private let tui: CombinedTUIWidget = CombinedTUIWidget()
     
     private var status: Bool {
         Store.shared.bool(key: "CombinedModules", defaultValue: false) && !Store.shared.bool(key: "pause", defaultValue: false)
@@ -60,8 +61,19 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
             m.summaryCallback = { [weak self] module, value in
                 guard let self else { return }
                 self.summary.setValue(for: module, with: value)
-                guard self.status, CombinedModulesWidget.current.isSummaryWidget else { return }
-                self.updateSummary()
+                self.tui.setUsage(for: module, value: value)
+                guard self.status else { return }
+                if CombinedModulesWidget.current.isSummaryWidget {
+                    self.updateSummary()
+                } else if CombinedModulesWidget.current == .tui {
+                    self.updateTUI()
+                }
+            }
+            m.temperatureCallback = { [weak self] module, value in
+                guard let self else { return }
+                self.tui.setTemperature(from: module, value: value)
+                guard self.status, CombinedModulesWidget.current == .tui else { return }
+                self.updateTUI()
             }
         }
         
@@ -127,6 +139,11 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
             return
         }
         
+        if CombinedModulesWidget.current == .tui {
+            self.updateTUI()
+            return
+        }
+        
         if CombinedModulesWidget.current == .icon {
             self.view.addSubview(AppIcon())
             self.view.setFrameSize(NSSize(width: AppIcon.size.width, height: self.view.frame.height))
@@ -179,11 +196,28 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
         self.menuBarItem?.button?.setAccessibilityLabel(self.summary.toolTip)
     }
     
+    private func updateTUI() {
+        guard self.menuBarItem != nil else { return }
+        
+        if self.tui.superview == nil {
+            self.view.subviews.forEach({ $0.removeFromSuperview() })
+            self.view.addSubview(self.tui)
+        }
+        
+        self.tui.refresh()
+        self.view.setFrameSize(self.tui.frame.size)
+        self.menuBarItem?.length = self.tui.frame.width
+        
+        self.menuBarItem?.button?.toolTip = self.tui.toolTip
+        self.menuBarItem?.button?.setAccessibilityLabel(self.tui.toolTip)
+    }
+    
     // call when popup appear/disappear
     private func visibilityCallback(_ state: Bool) {}
     
     @objc private func handleClick() {
-        if CombinedModulesWidget.current != .widgets || self.combinedModulesPopup {
+        let supportsPerModule = CombinedModulesWidget.current == .widgets || CombinedModulesWidget.current == .tui
+        if !supportsPerModule || self.combinedModulesPopup {
             self.togglePopup()
         } else {
             self.openModulePopup()
@@ -191,8 +225,9 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
     }
     
     private func handleAlternateClick(_ event: NSEvent) -> NSEvent? {
+        let supportsPerModule = CombinedModulesWidget.current == .widgets || CombinedModulesWidget.current == .tui
         guard let window = self.menuBarItem?.button?.window, event.window == window,
-              CombinedModulesWidget.current == .widgets, self.combinedModulesAlternateDetails else { return event }
+              supportsPerModule, self.combinedModulesAlternateDetails else { return event }
         
         let flags = CGEventSource.flagsState(.combinedSessionState)
         guard flags.isDisjoint(with: [.maskControl, .maskCommand]) else { return event }
@@ -218,6 +253,24 @@ internal class CombinedView: NSObject, NSGestureRecognizerDelegate {
     private func openModulePopup() {
         guard let window = self.menuBarItem?.button?.window else { return }
         let location = self.view.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        
+        if CombinedModulesWidget.current == .tui {
+            let targetType = self.tui.moduleAt(x: location.x) ?? .CPU
+            let resolvedModule = self.activeModules.first(where: { $0.moduleType == targetType })
+                ?? (targetType == .sensors ? self.activeModules.first(where: { $0.moduleType == .CPU }) : nil)
+                ?? self.activeModules.first
+            guard let module = resolvedModule else {
+                self.togglePopup()
+                return
+            }
+            NotificationCenter.default.post(name: .togglePopup, object: nil, userInfo: [
+                "module": module.name,
+                "origin": window.frame.origin,
+                "center": window.frame.width/2
+            ])
+            return
+        }
+        
         let visibleModules = self.activeModules.filter({ !$0.menuBar.activeWidgets.isEmpty })
         guard let module = visibleModules.last(where: { $0.menuBar.view.frame.minX <= location.x }) ?? visibleModules.first else { return }
         
@@ -411,6 +464,235 @@ private class CombinedSummaryWidget: NSView {
             return "\(localizedString(module.name)): \(value)"
         }.joined(separator: "\n")
         self.needsDisplay = true
+    }
+}
+
+private class CombinedTUIWidget: NSView {
+    private var cpuUsage: Double? = nil
+    private var gpuUsage: Double? = nil
+    private var ramUsage: Double? = nil
+    private var sensorsTemperature: Double? = nil
+    private var cpuTemperature: Double? = nil
+    private var segmentBounds: [(ModuleType, CGFloat)] = []
+    
+    private let horizontalPadding: CGFloat = 4
+    private let font: NSFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+    
+    private var defaultColor: NSColor { self.isDarkMode ? .white : .black }
+    
+    private var valueColorSetting: SColor {
+        let key = Store.shared.string(key: "CombinedModules_tui_valueColor", defaultValue: SColor.monochrome.key)
+        return SColor.fromString(key, defaultValue: .monochrome)
+    }
+    private var labelColorSetting: SColor {
+        let key = Store.shared.string(key: "CombinedModules_tui_labelColor", defaultValue: SColor.secondGray.key)
+        return SColor.fromString(key, defaultValue: .secondGray)
+    }
+    private var customColorsEnabled: Bool {
+        Store.shared.bool(key: "CombinedModules_tui_customColors", defaultValue: false)
+    }
+    private var cpuColorSetting: SColor {
+        let key = Store.shared.string(key: "CombinedModules_tui_cpuColor", defaultValue: SColor.secondBlue.key)
+        return SColor.fromString(key, defaultValue: .secondBlue)
+    }
+    private var gpuColorSetting: SColor {
+        let key = Store.shared.string(key: "CombinedModules_tui_gpuColor", defaultValue: SColor.secondPurple.key)
+        return SColor.fromString(key, defaultValue: .secondPurple)
+    }
+    private var ramColorSetting: SColor {
+        let key = Store.shared.string(key: "CombinedModules_tui_ramColor", defaultValue: SColor.secondGreen.key)
+        return SColor.fromString(key, defaultValue: .secondGreen)
+    }
+    private var tempColorSetting: SColor {
+        let key = Store.shared.string(key: "CombinedModules_tui_tempColor", defaultValue: SColor.secondOrange.key)
+        return SColor.fromString(key, defaultValue: .secondOrange)
+    }
+    
+    private var averageTemperature: Double? {
+        self.sensorsTemperature ?? self.cpuTemperature
+    }
+    
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        
+        let attributed = self.buildAttributedString()
+        let textSize = attributed.size()
+        let y = ((self.bounds.height - textSize.height) / 2).rounded()
+        attributed.draw(at: NSPoint(x: self.horizontalPadding, y: y))
+    }
+    
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        self.needsDisplay = true
+    }
+    
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    
+    fileprivate func setUsage(for module: ModuleType, value: Double?) {
+        let normalized = value.flatMap({ $0.isFinite ? min(max($0, 0), 1) : nil })
+        switch module {
+        case .CPU: self.cpuUsage = normalized
+        case .GPU: self.gpuUsage = normalized
+        case .RAM: self.ramUsage = normalized
+        default: break
+        }
+    }
+    
+    fileprivate func setTemperature(from module: ModuleType, value: Double?) {
+        let normalized = value.flatMap({ $0.isFinite && $0 >= 0 && $0 < 150 ? $0 : nil })
+        switch module {
+        case .sensors: self.sensorsTemperature = normalized
+        case .CPU: self.cpuTemperature = normalized
+        default: break
+        }
+    }
+    
+    fileprivate func moduleAt(x: CGFloat) -> ModuleType? {
+        for (module, maxX) in self.segmentBounds where x <= maxX {
+            return module
+        }
+        return self.segmentBounds.last?.0
+    }
+    
+    fileprivate func refresh() {
+        let attributed = self.buildAttributedString()
+        let baseline = NSAttributedString(
+            string: "CPU 00% │ GPU 00% │ RAM 00% │ 00°C",
+            attributes: [.font: self.font]
+        )
+        let width = ceil(max(attributed.size().width, baseline.size().width)) + (self.horizontalPadding * 2)
+        self.setFrameSize(NSSize(width: width, height: Constants.Widget.height))
+        
+        self.toolTip = [
+            "\(localizedString("CPU")): \(self.formatPercent(self.cpuUsage))",
+            "\(localizedString("GPU")): \(self.formatPercent(self.gpuUsage))",
+            "\(localizedString("RAM")): \(self.formatPercent(self.ramUsage))",
+            "\(localizedString("Temperature")): \(self.formatTemperature(self.averageTemperature))"
+        ].joined(separator: "\n")
+        self.needsDisplay = true
+    }
+    
+    private func buildAttributedString() -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        let labelColor = self.resolveLabelColor()
+        let separatorColor = labelColor.withAlphaComponent(0.45)
+        let separator = NSAttributedString(string: " │ ", attributes: [.font: self.font, .foregroundColor: separatorColor])
+        
+        var bounds: [(ModuleType, CGFloat)] = []
+        
+        self.appendMetric(
+            to: result,
+            label: "CPU ",
+            value: self.formatPercent(self.cpuUsage),
+            labelColor: labelColor,
+            valueColor: self.resolveUsageColor(
+                setting: self.customColorsEnabled ? self.cpuColorSetting : self.valueColorSetting,
+                usage: self.cpuUsage
+            )
+        )
+        bounds.append((.CPU, self.horizontalPadding + result.size().width))
+        result.append(separator)
+        
+        self.appendMetric(
+            to: result,
+            label: "GPU ",
+            value: self.formatPercent(self.gpuUsage),
+            labelColor: labelColor,
+            valueColor: self.resolveUsageColor(
+                setting: self.customColorsEnabled ? self.gpuColorSetting : self.valueColorSetting,
+                usage: self.gpuUsage
+            )
+        )
+        bounds.append((.GPU, self.horizontalPadding + result.size().width))
+        result.append(separator)
+        
+        self.appendMetric(
+            to: result,
+            label: "RAM ",
+            value: self.formatPercent(self.ramUsage),
+            labelColor: labelColor,
+            valueColor: self.resolveUsageColor(
+                setting: self.customColorsEnabled ? self.ramColorSetting : self.valueColorSetting,
+                usage: self.ramUsage
+            )
+        )
+        bounds.append((.RAM, self.horizontalPadding + result.size().width))
+        result.append(separator)
+        
+        self.appendMetric(
+            to: result,
+            label: "",
+            value: self.formatTemperature(self.averageTemperature),
+            labelColor: labelColor,
+            valueColor: self.resolveTemperatureColor(
+                setting: self.customColorsEnabled ? self.tempColorSetting : self.valueColorSetting,
+                temperature: self.averageTemperature
+            )
+        )
+        bounds.append((.sensors, self.horizontalPadding + result.size().width))
+        self.segmentBounds = bounds
+        
+        return result
+    }
+    
+    private func appendMetric(
+        to target: NSMutableAttributedString,
+        label: String,
+        value: String,
+        labelColor: NSColor,
+        valueColor: NSColor
+    ) {
+        if !label.isEmpty {
+            target.append(NSAttributedString(string: label, attributes: [.font: self.font, .foregroundColor: labelColor]))
+        }
+        target.append(NSAttributedString(string: value, attributes: [.font: self.font, .foregroundColor: valueColor]))
+    }
+    
+    private func formatPercent(_ value: Double?) -> String {
+        guard let value else { return "--%" }
+        let percent = min(max(Int((value * 100).rounded()), 0), 100)
+        return String(format: "%02d%%", percent)
+    }
+    
+    private func formatTemperature(_ value: Double?) -> String {
+        guard let value else { return "--°C" }
+        return String(format: "%02d°C", Int(value.rounded()))
+    }
+    
+    private func resolveLabelColor() -> NSColor {
+        switch self.labelColorSetting {
+        case .monochrome: return self.defaultColor.withAlphaComponent(0.65)
+        case .systemAccent: return .controlAccentColor
+        default: return self.labelColorSetting.additional as? NSColor ?? self.defaultColor.withAlphaComponent(0.65)
+        }
+    }
+    
+    private func resolveUsageColor(setting: SColor, usage: Double?) -> NSColor {
+        switch setting {
+        case .monochrome: return self.defaultColor
+        case .systemAccent: return .controlAccentColor
+        case .utilization:
+            guard let usage else { return self.defaultColor }
+            if usage >= 0.8 { return .systemRed }
+            if usage >= 0.6 { return .systemOrange }
+            return .systemGreen
+        default:
+            return setting.additional as? NSColor ?? self.defaultColor
+        }
+    }
+    
+    private func resolveTemperatureColor(setting: SColor, temperature: Double?) -> NSColor {
+        switch setting {
+        case .monochrome: return self.defaultColor
+        case .systemAccent: return .controlAccentColor
+        case .utilization:
+            guard let temperature else { return self.defaultColor }
+            if temperature >= 80 { return .systemRed }
+            if temperature >= 65 { return .systemOrange }
+            return .systemGreen
+        default:
+            return setting.additional as? NSColor ?? self.defaultColor
+        }
     }
 }
 

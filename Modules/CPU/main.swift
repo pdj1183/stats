@@ -153,6 +153,7 @@ public class CPU: Module {
         }
         self.temperatureReader = TemperatureReader(.CPU, popup: true) { [weak self] value in
             self?.popupView.temperatureCallback(value)
+            self?.temperatureCallback(value)
         }
         
         #if arch(x86_64)
@@ -202,6 +203,10 @@ public class CPU: Module {
         self.notificationsView.loadCallback(value)
         self.previewView.loadCallback(value)
         self.summaryCallback(value.totalUsage)
+        
+        if Store.shared.bool(key: "CombinedModules", defaultValue: false), CombinedModulesWidget.current == .tui {
+            self.temperatureReader?.read()
+        }
         
         self.menuBar.widgets.filter{ $0.isActive }.forEach { [self] (w: SWidget) in
             switch w.item {

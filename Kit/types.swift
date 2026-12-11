@@ -494,6 +494,7 @@ public enum CombinedModulesWidget: String {
     case bars
     case rings
     case dial
+    case tui
     
     public static var all: [KeyValue_t] {
         [
@@ -501,7 +502,8 @@ public enum CombinedModulesWidget: String {
             KeyValue_t(key: Self.icon.rawValue, value: "App icon"),
             KeyValue_t(key: Self.bars.rawValue, value: "Mini bars"),
             KeyValue_t(key: Self.rings.rawValue, value: "Concentric rings"),
-            KeyValue_t(key: Self.dial.rawValue, value: "Arc dial")
+            KeyValue_t(key: Self.dial.rawValue, value: "Arc dial"),
+            KeyValue_t(key: Self.tui.rawValue, value: "TUI")
         ]
     }
     

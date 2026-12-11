@@ -1,0 +1,41 @@
+name: Build Stats App
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: build-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Archive Release app
+        run: |
+          xcodebuild \
+            -scheme Stats \
+            -destination 'platform=macOS' \
+            -configuration Release \
+            archive \
+            -archivePath build/Stats.xcarchive \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package & ad-hoc sign Stats.app
+        run: |
+          cp -R build/Stats.xcarchive/Products/Applications/Stats.app build/Stats.app
+          codesign --force --deep --sign - build/Stats.app
+          ditto -c -k --keepParent build/Stats.app build/Stats.app.zip
+
+      - name: Upload Stats.app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stats-app
+          path: build/Stats.app.zip

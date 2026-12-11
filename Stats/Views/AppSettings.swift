@@ -134,6 +134,9 @@ class ApplicationSettings: NSStackView {
             ))
         ]))
         
+        let tuiValueColors = SColor.allCases.filter({ $0 != .pressure && $0 != .cluster && $0 != .clear })
+        let tuiLabelColors = SColor.allColors.filter({ $0 != .clear })
+        
         self.combinedModulesView = PreferencesSection([
             PreferencesRow(localizedString("Combined modules"), component: self.switchView(
                 action: #selector(self.toggleCombinedModules),
@@ -166,6 +169,40 @@ class ApplicationSettings: NSStackView {
                 callback: self.setCombinedModulesModifierKeys,
                 value: self.combinedModulesModifierKeys,
                 modifierKeys: [58, 60]
+            )),
+            PreferencesRow(localizedString("Color"), id: "tui_valueColor", component: self.colorSelectView(
+                action: #selector(self.toggleCombinedModulesTUIValueColor),
+                items: tuiValueColors,
+                selected: self.combinedModulesTUIValueColor
+            )),
+            PreferencesRow("Label color", id: "tui_labelColor", component: self.colorSelectView(
+                action: #selector(self.toggleCombinedModulesTUILabelColor),
+                items: tuiLabelColors,
+                selected: self.combinedModulesTUILabelColor
+            )),
+            PreferencesRow("Per-metric colors", id: "tui_customColors", component: self.switchView(
+                action: #selector(self.toggleCombinedModulesTUICustomColors),
+                state: self.combinedModulesTUICustomColors
+            )),
+            PreferencesRow(localizedString("CPU"), id: "tui_cpuColor", component: self.colorSelectView(
+                action: #selector(self.toggleCombinedModulesTUICPUColor),
+                items: tuiValueColors,
+                selected: self.combinedModulesTUICPUColor
+            )),
+            PreferencesRow(localizedString("GPU"), id: "tui_gpuColor", component: self.colorSelectView(
+                action: #selector(self.toggleCombinedModulesTUIGPUColor),
+                items: tuiValueColors,
+                selected: self.combinedModulesTUIGPUColor
+            )),
+            PreferencesRow(localizedString("RAM"), id: "tui_ramColor", component: self.colorSelectView(
+                action: #selector(self.toggleCombinedModulesTUIRAMColor),
+                items: tuiValueColors,
+                selected: self.combinedModulesTUIRAMColor
+            )),
+            PreferencesRow(localizedString("Temperature"), id: "tui_tempColor", component: self.colorSelectView(
+                action: #selector(self.toggleCombinedModulesTUITempColor),
+                items: tuiValueColors,
+                selected: self.combinedModulesTUITempColor
             ))
         ])
         scrollView.stackView.addArrangedSubview(self.combinedModulesView!)
@@ -397,12 +434,28 @@ class ApplicationSettings: NSStackView {
     }
     
     private func updateCombinedModulesSettings() {
+        let current = CombinedModulesWidget.current
+        let isWidgets = current == .widgets
+        let isTUI = current == .tui
+        let supportsDetails = isWidgets || isTUI
+        
         self.combinedModulesView?.setRowVisibility(1, newState: self.combinedModulesState)
-        self.combinedModulesView?.setRowVisibility(2, newState: self.combinedModulesState && CombinedModulesWidget.current != .icon)
-        for row in 3...6 {
-            self.combinedModulesView?.setRowVisibility(row, newState: self.combinedModulesState && CombinedModulesWidget.current == .widgets)
-        }
-        self.combinedModulesView?.setRowVisibility(7, newState: self.combinedModulesState && CombinedModulesWidget.current == .widgets && self.combinedModulesAlternateDetails)
+        self.combinedModulesView?.setRowVisibility(2, newState: self.combinedModulesState && current != .icon && !isTUI)
+        self.combinedModulesView?.setRowVisibility(3, newState: self.combinedModulesState && isWidgets)
+        self.combinedModulesView?.setRowVisibility(4, newState: self.combinedModulesState && isWidgets)
+        self.combinedModulesView?.setRowVisibility(5, newState: self.combinedModulesState && supportsDetails)
+        self.combinedModulesView?.setRowVisibility(6, newState: self.combinedModulesState && supportsDetails)
+        self.combinedModulesView?.setRowVisibility(7, newState: self.combinedModulesState && supportsDetails && self.combinedModulesAlternateDetails)
+        
+        let showTUIColors = self.combinedModulesState && isTUI
+        let showPerMetric = showTUIColors && self.combinedModulesTUICustomColors
+        self.combinedModulesView?.setRowVisibility("tui_valueColor", newState: showTUIColors && !self.combinedModulesTUICustomColors)
+        self.combinedModulesView?.setRowVisibility("tui_labelColor", newState: showTUIColors)
+        self.combinedModulesView?.setRowVisibility("tui_customColors", newState: showTUIColors)
+        self.combinedModulesView?.setRowVisibility("tui_cpuColor", newState: showPerMetric)
+        self.combinedModulesView?.setRowVisibility("tui_gpuColor", newState: showPerMetric)
+        self.combinedModulesView?.setRowVisibility("tui_ramColor", newState: showPerMetric)
+        self.combinedModulesView?.setRowVisibility("tui_tempColor", newState: showPerMetric)
     }
     
     @objc private func toggleCombinedModulesWidget(_ sender: NSMenuItem) {
@@ -435,6 +488,12 @@ class ApplicationSettings: NSStackView {
     
     private func setCombinedModulesModifierKeys(_ binding: [UInt16]) {
         self.combinedModulesModifierKeys = binding
+    }
+    
+    @objc private func toggleCombinedModulesTUICustomColors(_ sender: NSControl) {
+        self.combinedModulesTUICustomColors = controlState(sender)
+        self.updateCombinedModulesSettings()
+        NotificationCenter.default.post(name: .moduleRearrange, object: nil, userInfo: nil)
     }
     
     @objc private func toggleMenuBarPosition(_ sender: NSButton) {
@@ -642,6 +701,73 @@ class ApplicationSettings: NSStackView {
     
     @objc private func toggleSystemWidgetsUpdatesState(_ sender: NSButton) {
         self.systemWidgetsUpdatesState = sender.state == NSControl.StateValue.on
+    }
+}
+
+fileprivate extension ApplicationSettings {
+    var combinedModulesTUIValueColor: String {
+        get { Store.shared.string(key: "CombinedModules_tui_valueColor", defaultValue: SColor.monochrome.key) }
+        set { Store.shared.set(key: "CombinedModules_tui_valueColor", value: newValue) }
+    }
+    var combinedModulesTUILabelColor: String {
+        get { Store.shared.string(key: "CombinedModules_tui_labelColor", defaultValue: SColor.secondGray.key) }
+        set { Store.shared.set(key: "CombinedModules_tui_labelColor", value: newValue) }
+    }
+    var combinedModulesTUICustomColors: Bool {
+        get { Store.shared.bool(key: "CombinedModules_tui_customColors", defaultValue: false) }
+        set { Store.shared.set(key: "CombinedModules_tui_customColors", value: newValue) }
+    }
+    var combinedModulesTUICPUColor: String {
+        get { Store.shared.string(key: "CombinedModules_tui_cpuColor", defaultValue: SColor.secondBlue.key) }
+        set { Store.shared.set(key: "CombinedModules_tui_cpuColor", value: newValue) }
+    }
+    var combinedModulesTUIGPUColor: String {
+        get { Store.shared.string(key: "CombinedModules_tui_gpuColor", defaultValue: SColor.secondPurple.key) }
+        set { Store.shared.set(key: "CombinedModules_tui_gpuColor", value: newValue) }
+    }
+    var combinedModulesTUIRAMColor: String {
+        get { Store.shared.string(key: "CombinedModules_tui_ramColor", defaultValue: SColor.secondGreen.key) }
+        set { Store.shared.set(key: "CombinedModules_tui_ramColor", value: newValue) }
+    }
+    var combinedModulesTUITempColor: String {
+        get { Store.shared.string(key: "CombinedModules_tui_tempColor", defaultValue: SColor.secondOrange.key) }
+        set { Store.shared.set(key: "CombinedModules_tui_tempColor", value: newValue) }
+    }
+    
+    @objc func toggleCombinedModulesTUIValueColor(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        self.combinedModulesTUIValueColor = key
+        NotificationCenter.default.post(name: .moduleRearrange, object: nil, userInfo: nil)
+    }
+    
+    @objc func toggleCombinedModulesTUILabelColor(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        self.combinedModulesTUILabelColor = key
+        NotificationCenter.default.post(name: .moduleRearrange, object: nil, userInfo: nil)
+    }
+    
+    @objc func toggleCombinedModulesTUICPUColor(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        self.combinedModulesTUICPUColor = key
+        NotificationCenter.default.post(name: .moduleRearrange, object: nil, userInfo: nil)
+    }
+    
+    @objc func toggleCombinedModulesTUIGPUColor(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        self.combinedModulesTUIGPUColor = key
+        NotificationCenter.default.post(name: .moduleRearrange, object: nil, userInfo: nil)
+    }
+    
+    @objc func toggleCombinedModulesTUIRAMColor(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        self.combinedModulesTUIRAMColor = key
+        NotificationCenter.default.post(name: .moduleRearrange, object: nil, userInfo: nil)
+    }
+    
+    @objc func toggleCombinedModulesTUITempColor(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        self.combinedModulesTUITempColor = key
+        NotificationCenter.default.post(name: .moduleRearrange, object: nil, userInfo: nil)
     }
 }
 

@@ -106,8 +106,21 @@ public class Sensors: Module {
         self.portalView.usageCallback(value.sensors)
         self.notificationsView.usageCallback(value.sensors)
         
+        let computedTemps = value.sensors.filter {
+            ($0.key == "Average CPU" || $0.key == "Average GPU" || $0.key == "Average SOC") && $0.value >= 10 && $0.value <= 120
+        }.map { $0.value }
+        if !computedTemps.isEmpty {
+            self.temperatureCallback(computedTemps.reduce(0, +) / Double(computedTemps.count))
+        } else {
+            let allTemps = value.sensors.filter {
+                $0.type == .temperature && !$0.isComputed && $0.value >= 10 && $0.value <= 120
+            }.map { $0.value }
+            self.temperatureCallback(allTemps.isEmpty ? nil : allTemps.reduce(0, +) / Double(allTemps.count))
+        }
+        
         let activeWidgets = self.menuBar.widgets.filter{ $0.isActive }
-        self.sensorsReader?.sleepMode(state: activeWidgets.contains(where: {$0.item is Label}) && activeWidgets.count == 1)
+        let tuiActive = Store.shared.bool(key: "CombinedModules", defaultValue: false) && CombinedModulesWidget.current == .tui
+        self.sensorsReader?.sleepMode(state: !tuiActive && activeWidgets.contains(where: {$0.item is Label}) && activeWidgets.count == 1)
         
         activeWidgets.forEach { (w: SWidget) in
             switch w.item {

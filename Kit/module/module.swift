@@ -112,6 +112,7 @@ open class Module {
     private var settingsVisible = false
     
     public var summaryCallback: ((ModuleType, Double?) -> Void)? = nil
+    public var temperatureCallback: ((ModuleType, Double?) -> Void)? = nil
     
     private var pauseState: Bool {
         get { Store.shared.bool(key: "pause", defaultValue: false) }
@@ -236,6 +237,7 @@ open class Module {
         
         self.enabled = false
         self.summaryCallback(nil)
+        self.temperatureCallback(nil)
         if !self.pauseState { // omit saving the disable state when toggle by pause, need for resume state restoration
             Store.shared.set(key: "\(self.config.name)_state", value: false)
             self.userDefaults?.set(false, forKey: "\(self.config.name)_state")
@@ -261,6 +263,13 @@ open class Module {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.summaryCallback?(self.moduleType, value)
+        }
+    }
+    
+    public func temperatureCallback(_ value: Double?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.temperatureCallback?(self.moduleType, value)
         }
     }
     
